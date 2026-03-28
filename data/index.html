@@ -1,12 +1,679 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="es">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Document</title>
+  <title>Ambilight — Calibración</title>
+  <style>
+    :root {
+      --bg: #0f0f13;
+      --surface: #1a1a22;
+      --surface2: #22222e;
+      --border: #2e2e3e;
+      --accent: #6c63ff;
+      --accent2: #ff7043;
+      --text: #e8e8f0;
+      --text-dim: #888899;
+      --green: #4caf50;
+      --red: #f44336;
+      --corner-color: #4fc3f7;
+      --mid-color: #ffb74d;
+      --bezier-color: #4caf50;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Inter', system-ui, sans-serif;
+      font-size: 14px;
+      min-height: 100vh;
+    }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+    header h1 { font-size: 18px; font-weight: 600; letter-spacing: .04em; }
+    header .dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: var(--red); animation: blink 2s infinite;
+    }
+    header .dot.on { background: var(--green); animation: none; }
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:.3} }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 1fr 320px;
+      gap: 16px;
+      padding: 16px;
+      max-width: 1300px;
+      margin: 0 auto;
+    }
+
+    /* ── Panel izquierdo: canvas ── */
+    .canvas-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .canvas-panel h2 {
+      font-size: 13px; font-weight: 600; letter-spacing: .06em;
+      text-transform: uppercase; color: var(--text-dim);
+      padding: 12px 16px; border-bottom: 1px solid var(--border);
+    }
+    .canvas-wrap {
+      position: relative;
+      background: #000;
+      line-height: 0;
+    }
+    #canvas {
+      display: block;
+      width: 100%;
+      cursor: crosshair;
+      touch-action: none;
+    }
+    .canvas-footer {
+      padding: 12px 16px;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      border-top: 1px solid var(--border);
+    }
+    .legend { display: flex; gap: 14px; flex: 1; align-items: center; }
+    .legend span {
+      display: flex; align-items: center; gap: 6px;
+      font-size: 12px; color: var(--text-dim);
+    }
+    .legend .dot-c { width:10px;height:10px;border-radius:50%;background:var(--corner-color); }
+    .legend .dot-m { width:10px;height:10px;border-radius:50%;background:var(--mid-color); }
+    .legend .dot-b { width:24px;height:3px;border-radius:2px;background:var(--bezier-color); }
+
+    /* ── Panel derecho: controles ── */
+    .right-col { display: flex; flex-direction: column; gap: 16px; }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .card-header {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px; font-weight: 600;
+      letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .card-body { padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+
+    /* Insets display */
+    .inset-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .inset-box {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      text-align: center;
+    }
+    .inset-box .label { font-size: 11px; color: var(--text-dim); margin-bottom: 4px; }
+    .inset-box .value { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .inset-bar {
+      height: 6px; border-radius: 3px; background: var(--border); margin-top: 6px; overflow: hidden;
+    }
+    .inset-bar-fill { height: 100%; background: var(--accent); border-radius: 3px; transition: width .4s; }
+
+    /* Sliders */
+    .slider-row { display: flex; flex-direction: column; gap: 6px; }
+    .slider-row label {
+      display: flex; justify-content: space-between;
+      font-size: 12px; color: var(--text-dim);
+    }
+    .slider-row label span { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+    input[type=range] {
+      -webkit-appearance: none; width: 100%; height: 5px;
+      background: var(--border); border-radius: 3px; cursor: pointer;
+    }
+    input[type=range]::-webkit-slider-thumb {
+      -webkit-appearance: none; width: 15px; height: 15px;
+      border-radius: 50%; background: var(--accent); cursor: pointer;
+    }
+
+    /* Toggle */
+    .toggle-row {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 13px;
+    }
+    .toggle {
+      position: relative; width: 40px; height: 22px;
+    }
+    .toggle input { opacity: 0; width: 0; height: 0; }
+    .toggle-slider {
+      position: absolute; inset: 0; background: var(--border); border-radius: 11px;
+      transition: background .25s; cursor: pointer;
+    }
+    .toggle-slider:before {
+      content: ''; position: absolute;
+      width: 16px; height: 16px; border-radius: 50%; background: #fff;
+      top: 3px; left: 3px; transition: transform .25s;
+    }
+    .toggle input:checked + .toggle-slider { background: var(--accent); }
+    .toggle input:checked + .toggle-slider:before { transform: translateX(18px); }
+
+    /* Buttons */
+    .btn-row { display: flex; gap: 8px; }
+    button {
+      border: none; border-radius: 8px; padding: 10px 18px;
+      font-size: 13px; font-weight: 600; cursor: pointer;
+      transition: opacity .2s, transform .1s;
+      letter-spacing: .03em;
+    }
+    button:active { transform: scale(.97); }
+    .btn-primary { background: var(--accent); color: #fff; flex: 1; }
+    .btn-secondary { background: var(--surface2); color: var(--text); border: 1px solid var(--border); flex: 1; }
+    .btn-danger { background: #ff3d3d22; color: var(--red); border: 1px solid #ff3d3d44; flex: 1; }
+    button:disabled { opacity: .4; cursor: not-allowed; }
+
+    /* Feedback toast */
+    #toast {
+      position: fixed; bottom: 24px; right: 24px;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 10px; padding: 12px 20px;
+      font-size: 13px; box-shadow: 0 4px 20px #0008;
+      transform: translateY(80px); opacity: 0;
+      transition: all .35s cubic-bezier(.22,1,.36,1);
+      z-index: 999; display: flex; align-items: center; gap: 10px;
+    }
+    #toast.show { transform: translateY(0); opacity: 1; }
+    #toast.ok .toast-icon::before  { content:'✓'; color: var(--green); }
+    #toast.err .toast-icon::before { content:'✕'; color: var(--red); }
+
+    /* Responsive */
+    @media (max-width: 860px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+  </style>
 </head>
 <body>
-  <h1>Welcome to the Data Page</h1>
-  <p>This is a sample HTML file located in the data directory.</p>
+<header>
+  <div class="dot" id="connDot"></div>
+  <h1>🎨 Ambilight — Calibración</h1>
+  <span id="ipLabel" style="margin-left:auto;color:var(--text-dim);font-size:12px;"></span>
+</header>
+
+<div class="layout">
+
+  <!-- ══ Canvas de calibración ══ -->
+  <div class="canvas-panel">
+    <h2>Calibración LUT — Arrastrá los puntos sobre la imagen</h2>
+    <div class="canvas-wrap">
+      <canvas id="canvas" width="800" height="600"></canvas>
+    </div>
+    <div class="canvas-footer">
+      <div class="legend">
+        <span><span class="dot-c"></span> Esquinas (corners)</span>
+        <span><span class="dot-m"></span> Puntos medios</span>
+        <span><span class="dot-b"></span> Curva Bézier</span>
+      </div>
+      <div class="btn-row">
+        <button class="btn-secondary" onclick="resetPoints()" id="btnReset">↺ Recargar</button>
+        <button class="btn-primary" onclick="saveCalibration()" id="btnSave">💾 Guardar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══ Panel derecho ══ -->
+  <div class="right-col">
+
+    <!-- Barras negras detectadas -->
+    <div class="card">
+      <div class="card-header">
+        Barras negras detectadas
+        <span id="insetStatus" style="font-size:11px;font-weight:400;color:var(--text-dim);">actualizando…</span>
+      </div>
+      <div class="card-body">
+        <div class="inset-grid">
+          <div class="inset-box">
+            <div class="label">SUPERIOR</div>
+            <div class="value" id="topInset">—</div>
+            <div class="inset-bar"><div class="inset-bar-fill" id="topBar" style="width:0%"></div></div>
+          </div>
+          <div class="inset-box">
+            <div class="label">INFERIOR</div>
+            <div class="value" id="bottomInset">—</div>
+            <div class="inset-bar"><div class="inset-bar-fill" id="bottomBar" style="width:0%"></div></div>
+          </div>
+        </div>
+        <!-- Umbrales de detección -->
+        <div class="slider-row">
+          <label>Umbral superior<span id="thrTopVal">70</span></label>
+          <input type="range" id="thrTop" min="10" max="200" value="70"
+            oninput="document.getElementById('thrTopVal').textContent=this.value">
+        </div>
+        <div class="slider-row">
+          <label>Umbral inferior<span id="thrBotVal">40</span></label>
+          <input type="range" id="thrBot" min="10" max="200" value="40"
+            oninput="document.getElementById('thrBotVal').textContent=this.value">
+        </div>
+      </div>
+    </div>
+
+    <!-- Ajustes de cámara -->
+    <div class="card">
+      <div class="card-header">Ajustes de cámara</div>
+      <div class="card-body">
+
+        <div class="toggle-row">
+          <span>Flip vertical</span>
+          <label class="toggle">
+            <input type="checkbox" id="vflip" onchange="sendControl('vflip', this.checked?1:0)">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="toggle-row">
+          <span>Mirror horizontal</span>
+          <label class="toggle">
+            <input type="checkbox" id="hmirror" onchange="sendControl('hmirror', this.checked?1:0)">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+
+        <div class="slider-row">
+          <label>Exposición (aec_value)<span id="aecVal">884</span></label>
+          <input type="range" id="aec_value" min="0" max="1200" value="884"
+            oninput="document.getElementById('aecVal').textContent=this.value"
+            onchange="sendControl('aec_value', this.value)">
+        </div>
+        <div class="slider-row">
+          <label>Brillo<span id="briVal">-1</span></label>
+          <input type="range" id="brightness" min="-2" max="2" value="-1"
+            oninput="document.getElementById('briVal').textContent=this.value"
+            onchange="sendControl('brightness', this.value)">
+        </div>
+        <div class="slider-row">
+          <label>Contraste<span id="conVal">-1</span></label>
+          <input type="range" id="contrast" min="-2" max="2" value="-1"
+            oninput="document.getElementById('conVal').textContent=this.value"
+            onchange="sendControl('contrast', this.value)">
+        </div>
+        <div class="slider-row">
+          <label>Saturación<span id="satVal">4</span></label>
+          <input type="range" id="saturation" min="-2" max="4" value="4"
+            oninput="document.getElementById('satVal').textContent=this.value"
+            onchange="sendControl('saturation', this.value)">
+        </div>
+
+        <!-- Ganancia RGB manual -->
+        <div style="font-size:12px;color:var(--text-dim);margin-bottom:2px;">Ganancia RGB (balance de blancos manual)</div>
+        <div class="slider-row">
+          <label>R gain<span id="rgVal">1365</span></label>
+          <input type="range" id="r_gain" min="0" max="4095" value="1365"
+            oninput="document.getElementById('rgVal').textContent=this.value"
+            onchange="sendReg(0x3400, 0xFFF, this.value)">
+        </div>
+        <div class="slider-row">
+          <label>G gain<span id="ggVal">975</span></label>
+          <input type="range" id="g_gain" min="0" max="4095" value="975"
+            oninput="document.getElementById('ggVal').textContent=this.value"
+            onchange="sendReg(0x3402, 0xFFF, this.value)">
+        </div>
+        <div class="slider-row">
+          <label>B gain<span id="bgVal">950</span></label>
+          <input type="range" id="b_gain" min="0" max="4095" value="950"
+            oninput="document.getElementById('bgVal').textContent=this.value"
+            onchange="sendReg(0x3404, 0xFFF, this.value)">
+        </div>
+
+      </div>
+    </div>
+
+    <!-- Stream de preview -->
+    <div class="card">
+      <div class="card-header">Preview stream (sin overlay)</div>
+      <div class="card-body" style="padding:0">
+        <img id="streamPreview" style="width:100%;display:block;border-radius:0 0 12px 12px;"
+             alt="stream" onerror="this.style.display='none'">
+      </div>
+    </div>
+
+  </div><!-- /right-col -->
+</div><!-- /layout -->
+
+<div id="toast"><span class="toast-icon"></span><span id="toastMsg"></span></div>
+
+<script>
+// ══════════════════════════════════════════════════════════════
+//  CONFIG — El stream corre en el puerto 81 del mismo host
+// ══════════════════════════════════════════════════════════════
+const HOST = window.location.hostname;
+const API  = `http://${HOST}`;
+const STREAM_URL = `http://${HOST}:81/stream`;
+
+document.getElementById('ipLabel').textContent = HOST;
+document.getElementById('streamPreview').src = STREAM_URL;
+
+// ══════════════════════════════════════════════════════════════
+//  CANVAS & PUNTOS DE CALIBRACIÓN
+// ══════════════════════════════════════════════════════════════
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+
+// Dimensiones de imagen de la cámara (se actualizan desde /calibration)
+let IMG_W = 160, IMG_H = 120;
+
+// Puntos actuales en coordenadas de IMAGEN (0..IMG_W, 0..IMG_H)
+// corners: [TL, TR, BR, BL]   midpoints: [Top, Right, Bottom, Left]
+let corners   = [{x:9,y:45},{x:154,y:38},{x:110,y:63},{x:50,y:64}];
+let midpoints = [{x:80,y:-30},{x:138,y:53},{x:80,y:63},{x:20,y:55}];
+
+// Radio visual de cada punto (px en canvas)
+const R_CORNER = 9;
+const R_MID    = 7;
+
+// Mapeo imagen → canvas
+function toCanvas(p) {
+  return {
+    x: p.x / IMG_W * canvas.width,
+    y: p.y / IMG_H * canvas.height
+  };
+}
+// Mapeo canvas → imagen
+function toImage(p) {
+  return {
+    x: p.x / canvas.width  * IMG_W,
+    y: p.y / canvas.height * IMG_H
+  };
+}
+
+// Bézier cuadrática (igual que el firmware)
+function bezier(p0, p1, p2, t) {
+  const u = 1 - t;
+  return {
+    x: u*u*p0.x + 2*u*t*p1.x + t*t*p2.x,
+    y: u*u*p0.y + 2*u*t*p1.y + t*t*p2.y
+  };
+}
+
+function drawBezierCurve(p0, p1, p2, color, lw=1.5) {
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lw;
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  const steps = 60;
+  for (let i = 0; i <= steps; i++) {
+    const pt = bezier(toCanvas(p0), toCanvas(p1), toCanvas(p2), i / steps);
+    i === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y);
+  }
+  ctx.stroke();
+}
+
+function drawPoint(imgPt, radius, fill, label) {
+  const cp = toCanvas(imgPt);
+  ctx.beginPath();
+  ctx.arc(cp.x, cp.y, radius, 0, 2*Math.PI);
+  ctx.fillStyle = fill + 'cc';
+  ctx.fill();
+  ctx.strokeStyle = fill;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  if (label) {
+    ctx.fillStyle = '#fff';
+    ctx.font = `bold 10px Inter, system-ui`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, cp.x, cp.y);
+  }
+}
+
+function draw() {
+  // Fondo: MJPEG stream como imagen en el canvas
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (streamImg && streamImg.naturalWidth) {
+    ctx.drawImage(streamImg, 0, 0, canvas.width, canvas.height);
+  } else {
+    ctx.fillStyle = '#111';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#333';
+    ctx.font = '16px system-ui';
+    ctx.textAlign = 'center';
+    ctx.fillText('Conectando al stream…', canvas.width/2, canvas.height/2);
+    ctx.textAlign = 'left';
+  }
+
+  const BEZIER_COLOR = '#4caf50cc';
+  const CTRL_COLOR   = '#4caf5044';
+  // Dibujar las 4 curvas Bézier (orden igual al firmware: Top, Right, Bottom, Left)
+  drawBezierCurve(corners[0], midpoints[0], corners[1], BEZIER_COLOR, 2);  // TOP
+  drawBezierCurve(corners[1], midpoints[1], corners[2], BEZIER_COLOR, 2);  // RIGHT
+  drawBezierCurve(corners[3], midpoints[2], corners[2], BEZIER_COLOR, 2);  // BOTTOM
+  drawBezierCurve(corners[3], midpoints[3], corners[0], BEZIER_COLOR, 2);  // LEFT
+
+  // Líneas de control (punteadas)
+  ctx.setLineDash([3,4]);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = CTRL_COLOR;
+  [[corners[0],midpoints[0]],[corners[1],midpoints[0]],
+   [corners[1],midpoints[1]],[corners[2],midpoints[1]],
+   [corners[3],midpoints[2]],[corners[2],midpoints[2]],
+   [corners[3],midpoints[3]],[corners[0],midpoints[3]]
+  ].forEach(([a,b]) => {
+    const ca = toCanvas(a), cb = toCanvas(b);
+    ctx.beginPath(); ctx.moveTo(ca.x,ca.y); ctx.lineTo(cb.x,cb.y); ctx.stroke();
+  });
+  ctx.setLineDash([]);
+
+  // Labels cortos
+  const cLabels = ['TL','TR','BR','BL'];
+  const mLabels = ['T','R','B','L'];
+  corners.forEach((p,i)   => drawPoint(p, R_CORNER, '#4fc3f7', cLabels[i]));
+  midpoints.forEach((p,i) => drawPoint(p, R_MID,    '#ffb74d', mLabels[i]));
+}
+
+// ── Stream como imagen en el canvas ────────────────────────────
+const streamImg = new Image();
+streamImg.src = STREAM_URL;
+streamImg.onload = () => { /* keep looping */ };
+// Sincronizar con el MJPEG: usar un intervalo de 100ms para redibujar
+setInterval(draw, 100);
+
+// ── Drag & Drop ─────────────────────────────────────────────────
+let dragging = null; // { type:'corner'|'mid', index:number }
+
+function hitTest(imgPt, e) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width  / rect.width;
+  const scaleY = canvas.height / rect.height;
+  const mx = (e.clientX - rect.left) * scaleX;
+  const my = (e.clientY - rect.top)  * scaleY;
+
+  // Buscar el punto más cercano dentro del radio
+  let best = null, bestDist = Infinity;
+
+  corners.forEach((p, i) => {
+    const cp = toCanvas(p);
+    const d = Math.hypot(mx - cp.x, my - cp.y);
+    if (d < R_CORNER * 2 && d < bestDist) { bestDist = d; best = { type:'corner', index:i }; }
+  });
+  midpoints.forEach((p, i) => {
+    const cp = toCanvas(p);
+    const d = Math.hypot(mx - cp.x, my - cp.y);
+    if (d < R_MID * 2 && d < bestDist) { bestDist = d; best = { type:'mid', index:i }; }
+  });
+
+  return { best, mx, my };
+}
+
+function getCanvasXY(e) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width  / rect.width;
+  const scaleY = canvas.height / rect.height;
+  const src = e.touches ? e.touches[0] : e;
+  return {
+    x: (src.clientX - rect.left) * scaleX,
+    y: (src.clientY - rect.top)  * scaleY
+  };
+}
+
+canvas.addEventListener('mousedown',  onDown);
+canvas.addEventListener('touchstart', onDown, { passive: false });
+canvas.addEventListener('mousemove',  onMove);
+canvas.addEventListener('touchmove',  onMove, { passive: false });
+canvas.addEventListener('mouseup',    onUp);
+canvas.addEventListener('touchend',   onUp);
+
+function onDown(e) {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width  / rect.width;
+  const scaleY = canvas.height / rect.height;
+  const src = e.touches ? e.touches[0] : e;
+  const mx = (src.clientX - rect.left) * scaleX;
+  const my = (src.clientY - rect.top)  * scaleY;
+
+  let best = null, bestDist = Infinity;
+  corners.forEach((p, i) => {
+    const cp = toCanvas(p);
+    const d = Math.hypot(mx - cp.x, my - cp.y);
+    if (d < R_CORNER * 2.5 && d < bestDist) { bestDist = d; best = { type:'corner', index:i }; }
+  });
+  midpoints.forEach((p, i) => {
+    const cp = toCanvas(p);
+    const d = Math.hypot(mx - cp.x, my - cp.y);
+    if (d < R_MID * 2.5 && d < bestDist) { bestDist = d; best = { type:'mid', index:i }; }
+  });
+  dragging = best;
+}
+
+function onMove(e) {
+  if (!dragging) return;
+  e.preventDefault();
+  const { x, y } = getCanvasXY(e);
+  const imgPt = toImage({ x, y });
+  if (dragging.type === 'corner')   corners[dragging.index]   = imgPt;
+  else                              midpoints[dragging.index] = imgPt;
+}
+
+function onUp() { dragging = null; }
+
+// ══════════════════════════════════════════════════════════════
+//  API — Cargar y guardar calibración
+// ══════════════════════════════════════════════════════════════
+async function loadCalibration() {
+  try {
+    const r = await fetch(`${API}/calibration`);
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    IMG_W = d.img_w;   IMG_H = d.img_h;
+    corners   = d.corners.map(([x,y]) => ({x,y}));
+    midpoints = d.midpoints.map(([x,y]) => ({x,y}));
+    updateInsets(d.topInset, d.bottomInset);
+    document.getElementById('connDot').classList.add('on');
+    return d;
+  } catch(err) {
+    document.getElementById('connDot').classList.remove('on');
+    console.warn('loadCalibration error:', err);
+  }
+}
+
+async function saveCalibration() {
+  const btn = document.getElementById('btnSave');
+  btn.disabled = true;
+  const payload = {
+    corners:   corners.map(p => [+p.x.toFixed(2), +p.y.toFixed(2)]),
+    midpoints: midpoints.map(p => [+p.x.toFixed(2), +p.y.toFixed(2)])
+  };
+  try {
+    const r = await fetch(`${API}/calibration`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    corners   = d.corners.map(([x,y]) => ({x,y}));
+    midpoints = d.midpoints.map(([x,y]) => ({x,y}));
+    showToast('Calibración guardada ✓', 'ok');
+  } catch(err) {
+    showToast('Error al guardar: ' + err, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function resetPoints() { loadCalibration(); }
+
+// ══════════════════════════════════════════════════════════════
+//  API — Estado (polling insets)
+// ══════════════════════════════════════════════════════════════
+function updateInsets(top, bot) {
+  document.getElementById('topInset').textContent    = (top*100).toFixed(1) + '%';
+  document.getElementById('bottomInset').textContent = (bot*100).toFixed(1) + '%';
+  document.getElementById('topBar').style.width    = Math.min(top*100*4, 100) + '%';
+  document.getElementById('bottomBar').style.width = Math.min(bot*100*4, 100) + '%';
+  document.getElementById('insetStatus').textContent = 'actualizado ' + new Date().toLocaleTimeString();
+}
+
+async function pollStatus() {
+  try {
+    const r = await fetch(`${API}/status`);
+    if (!r.ok) return;
+    const d = await r.json();
+    // Actualizar toggles/sliders con valores del sensor
+    ['vflip','hmirror'].forEach(k => {
+      const el = document.getElementById(k);
+      if (el && d[k] !== undefined) el.checked = !!d[k];
+    });
+    ['brightness','contrast','saturation','aec_value'].forEach(k => {
+      const el = document.getElementById(k);
+      if (el && d[k] !== undefined) {
+        el.value = d[k];
+        const lbl = { brightness:'briVal', contrast:'conVal', saturation:'satVal', aec_value:'aecVal' }[k];
+        if (lbl) document.getElementById(lbl).textContent = d[k];
+      }
+    });
+    if (d.detectedTopInset !== undefined)
+      updateInsets(d.detectedTopInset, d.detectedBottomInset);
+  } catch(e) { /* silencioso */ }
+}
+
+// ══════════════════════════════════════════════════════════════
+//  API — Controles de cámara
+// ══════════════════════════════════════════════════════════════
+async function sendControl(varName, val) {
+  try {
+    await fetch(`${API}/control?var=${varName}&val=${val}`);
+  } catch(e) { showToast('Error enviando control', 'err'); }
+}
+
+async function sendReg(reg, mask, val) {
+  try {
+    await fetch(`${API}/reg?reg=${reg}&mask=${mask}&val=${val}`);
+  } catch(e) { showToast('Error enviando registro', 'err'); }
+}
+
+// ══════════════════════════════════════════════════════════════
+//  TOAST
+// ══════════════════════════════════════════════════════════════
+let toastTimer;
+function showToast(msg, type='ok') {
+  const toast = document.getElementById('toast');
+  document.getElementById('toastMsg').textContent = msg;
+  toast.className = `show ${type}`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toast.className = '', 3500);
+}
+
+// ══════════════════════════════════════════════════════════════
+//  INIT
+// ══════════════════════════════════════════════════════════════
+loadCalibration();
+setInterval(pollStatus, 3000);
+draw();
+</script>
 </body>
 </html>

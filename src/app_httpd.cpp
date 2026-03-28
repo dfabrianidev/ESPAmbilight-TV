@@ -18,12 +18,25 @@
 #include "fb_gfx.h"
 #include "esp32-hal-ledc.h"
 #include "sdkconfig.h"
-#include "camera_index.h"
+#include "camera_index.h"  // fallback (no se usa en la ruta principal)
+#include "config.h"
 
+#include <FS.h>
+#include <LittleFS.h>
 
 #if defined(ARDUINO_ARCH_ESP32) && defined(CONFIG_ARDUHAL_ESP_LOG)
 #include "esp32-hal-log.h"
 #endif
+
+// ── Datos compartidos con main.cpp ────────────────────────────────────────────
+extern Point  tvCorners[4];
+extern Point  tvMidPoints[4];
+extern float  detectedTopInset;
+extern float  detectedBottomInset;
+// Funciones exportadas desde main.cpp
+extern void generateLUT();
+extern void recalcTvBounds();
+extern void saveCalibrationToFS();
 
 typedef struct {
   httpd_req_t *req;
@@ -645,24 +658,101 @@ static esp_err_t win_handler(httpd_req_t *req) {
 }
 
 static esp_err_t index_handler(httpd_req_t *req) {
-  httpd_resp_set_type(req, "text/html");
-  httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-  sensor_t *s = esp_camera_sensor_get();
-  if (s != NULL) {
-    if (s->id.PID == OV5640_PID) {
-      return httpd_resp_send(req, (const char *)index_ov5640_html_gz, index_ov5640_html_gz_len);
-    } else {
-      return httpd_resp_send(req, (const char *)index_ov2640_html_gz, index_ov2640_html_gz_len);
-    }
-  } else {
-    log_e("Camera sensor not found");
+  // Servir index.html desde LittleFS (UI custom Ambilight)
+  File f = LittleFS.open("/index.html", "r");
+  if (!f) {
+    log_e("index.html no encontrado en LittleFS");
     return httpd_resp_send_500(req);
   }
+  httpd_resp_set_type(req, "text/html");
+  char buf[512];
+  size_t n;
+  while ((n = f.read((uint8_t *)buf, sizeof(buf))) > 0) {
+    if (httpd_resp_send_chunk(req, buf, n) != ESP_OK) {
+      f.close();
+      return ESP_FAIL;
+    }
+  }
+  f.close();
+  httpd_resp_send_chunk(req, NULL, 0);
+  return ESP_OK;
+}
+
+// ── GET /calibration ─────────────────────────────────────────────────────────
+static esp_err_t calibration_get_handler(httpd_req_t *req) {
+  static char json[512];
+  snprintf(json, sizeof(json),
+    "{\"corners\":[[%.2f,%.2f],[%.2f,%.2f],[%.2f,%.2f],[%.2f,%.2f]],"
+    "\"midpoints\":[[%.2f,%.2f],[%.2f,%.2f],[%.2f,%.2f],[%.2f,%.2f]],"
+    "\"img_w\":%d,\"img_h\":%d,"
+    "\"topInset\":%.4f,\"bottomInset\":%.4f}",
+    tvCorners[0].x, tvCorners[0].y,
+    tvCorners[1].x, tvCorners[1].y,
+    tvCorners[2].x, tvCorners[2].y,
+    tvCorners[3].x, tvCorners[3].y,
+    tvMidPoints[0].x, tvMidPoints[0].y,
+    tvMidPoints[1].x, tvMidPoints[1].y,
+    tvMidPoints[2].x, tvMidPoints[2].y,
+    tvMidPoints[3].x, tvMidPoints[3].y,
+    IMAGE_WIDTH, IMAGE_HEIGHT,
+    detectedTopInset, detectedBottomInset
+  );
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  return httpd_resp_send(req, json, strlen(json));
+}
+
+// ── POST /calibration ────────────────────────────────────────────────────────
+// Body esperado (mismo formato que produce saveCalibrationToFS / GET /calibration):
+// {"corners":[[x,y],...x4],"midpoints":[[x,y],...x4]}
+static esp_err_t calibration_post_handler(httpd_req_t *req) {
+  // Leer body completo (max 512 bytes)
+  char body[512] = {0};
+  int total = min((int)req->content_len, (int)(sizeof(body) - 1));
+  if (total <= 0) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, NULL);
+    return ESP_FAIL;
+  }
+  int received = httpd_req_recv(req, body, total);
+  if (received <= 0) {
+    httpd_resp_send_500(req);
+    return ESP_FAIL;
+  }
+  body[received] = '\0';
+
+  float cx0,cy0,cx1,cy1,cx2,cy2,cx3,cy3;
+  float mx0,my0,mx1,my1,mx2,my2,mx3,my3;
+  int parsed = sscanf(body,
+    "{\"corners\":[[%f,%f],[%f,%f],[%f,%f],[%f,%f]],"
+    "\"midpoints\":[[%f,%f],[%f,%f],[%f,%f],[%f,%f]]}",
+    &cx0,&cy0,&cx1,&cy1,&cx2,&cy2,&cx3,&cy3,
+    &mx0,&my0,&mx1,&my1,&mx2,&my2,&mx3,&my3
+  );
+
+  if (parsed != 16) {
+    log_e("POST /calibration: JSON inválido (%d/16 campos)", parsed);
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, NULL);
+    return ESP_FAIL;
+  }
+
+  // Actualizar datos globales
+  tvCorners[0]   = {cx0, cy0};  tvCorners[1]   = {cx1, cy1};
+  tvCorners[2]   = {cx2, cy2};  tvCorners[3]   = {cx3, cy3};
+  tvMidPoints[0] = {mx0, my0};  tvMidPoints[1] = {mx1, my1};
+  tvMidPoints[2] = {mx2, my2};  tvMidPoints[3] = {mx3, my3};
+
+  recalcTvBounds();
+  generateLUT();
+  saveCalibrationToFS();
+
+  log_i("Calibración actualizada y guardada.");
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+  return calibration_get_handler(req);  // responde con el JSON actualizado
 }
 
 void startCameraServer() {
   httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-  config.max_uri_handlers = 16;
+  config.max_uri_handlers = 18;
 
   httpd_uri_t index_uri = {
     .uri = "/",
@@ -807,6 +897,20 @@ void startCameraServer() {
 #endif
   };
 
+  // ── Nuevos URI: calibración ─────────────────────────────────────────────────
+  httpd_uri_t calibration_get_uri = {
+    .uri     = "/calibration",
+    .method  = HTTP_GET,
+    .handler = calibration_get_handler,
+    .user_ctx = NULL
+  };
+  httpd_uri_t calibration_post_uri = {
+    .uri     = "/calibration",
+    .method  = HTTP_POST,
+    .handler = calibration_post_handler,
+    .user_ctx = NULL
+  };
+
   ra_filter_init(&ra_filter, 20);
 
   log_i("Starting web server on port: '%d'", config.server_port);
@@ -816,12 +920,13 @@ void startCameraServer() {
     httpd_register_uri_handler(camera_httpd, &status_uri);
     httpd_register_uri_handler(camera_httpd, &capture_uri);
     httpd_register_uri_handler(camera_httpd, &bmp_uri);
-
     httpd_register_uri_handler(camera_httpd, &xclk_uri);
     httpd_register_uri_handler(camera_httpd, &reg_uri);
     httpd_register_uri_handler(camera_httpd, &greg_uri);
     httpd_register_uri_handler(camera_httpd, &pll_uri);
     httpd_register_uri_handler(camera_httpd, &win_uri);
+    httpd_register_uri_handler(camera_httpd, &calibration_get_uri);
+    httpd_register_uri_handler(camera_httpd, &calibration_post_uri);
   }
 
   config.server_port += 1;
