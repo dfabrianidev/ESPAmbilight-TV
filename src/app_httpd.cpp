@@ -33,6 +33,7 @@ extern Point  tvCorners[4];
 extern Point  tvMidPoints[4];
 extern float  detectedTopInset;
 extern float  detectedBottomInset;
+extern volatile bool g_streaming;   // pausa Ambilight mientras stream activo
 // Funciones exportadas desde main.cpp
 extern void generateLUT();
 extern void recalcTvBounds();
@@ -230,6 +231,8 @@ static esp_err_t stream_handler(httpd_req_t *req) {
   httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
   httpd_resp_set_hdr(req, "X-Framerate", "60");
 
+  g_streaming = true;   // ← pausa Ambilight
+
 #if defined(LED_GPIO_NUM)
   isStreaming = true;
   enable_led(true);
@@ -298,6 +301,7 @@ static esp_err_t stream_handler(httpd_req_t *req) {
   enable_led(false);
 #endif
 
+  g_streaming = false;  // ← reanuda Ambilight
   return res;
 }
 
@@ -657,8 +661,19 @@ static esp_err_t win_handler(httpd_req_t *req) {
   return httpd_resp_send(req, NULL, 0);
 }
 
+/**
+ * @brief Sirve la UI custom (index.html) desde LittleFS.
+ *
+ * LittleFS es el sistema de archivos del ESP32 que vive en una partición
+ * separada de la flash. El archivo se sube con 'pio run --target uploadfs'.
+ *
+ * Ventaja: la UI se puede actualizar sin recompilar el firmware.
+ * Desventaja: no es actualizable por OTA (ver FASE2_EMBED_HTML.md para la
+ * alternativa de producción que sí es OTA-compatible).
+ *
+ * Se lee en chunks de 512 bytes para no agotar la RAM del stack.
+ */
 static esp_err_t index_handler(httpd_req_t *req) {
-  // Servir index.html desde LittleFS (UI custom Ambilight)
   File f = LittleFS.open("/index.html", "r");
   if (!f) {
     log_e("index.html no encontrado en LittleFS");
@@ -678,7 +693,17 @@ static esp_err_t index_handler(httpd_req_t *req) {
   return ESP_OK;
 }
 
-// ── GET /calibration ─────────────────────────────────────────────────────────
+/**
+ * @brief GET /calibration
+ *
+ * Devuelve el estado actual de la calibración como JSON:
+ *   - corners[4]   : 4 esquinas del TV en la imagen (top-left, top-right, bottom-right, bottom-left)
+ *   - midpoints[4] : 4 puntos de control Bezier (top, right, bottom, left)
+ *   - img_w, img_h : dimensiones de la imagen (para que la UI escale correctamente)
+ *   - topInset, bottomInset: barras negras detectadas (0.0 a 1.0)
+ *
+ * La UI usa esta respuesta para inicializar los puntos arrastrables del canvas.
+ */
 static esp_err_t calibration_get_handler(httpd_req_t *req) {
   static char json[512];
   snprintf(json, sizeof(json),
@@ -702,9 +727,22 @@ static esp_err_t calibration_get_handler(httpd_req_t *req) {
   return httpd_resp_send(req, json, strlen(json));
 }
 
-// ── POST /calibration ────────────────────────────────────────────────────────
-// Body esperado (mismo formato que produce saveCalibrationToFS / GET /calibration):
-// {"corners":[[x,y],...x4],"midpoints":[[x,y],...x4]}
+/**
+ * @brief POST /calibration
+ *
+ * Recibe los 8 puntos actualizados desde la UI y:
+ *   1. Los almacena en las variables globales (tvCorners / tvMidPoints)
+ *   2. Recalcula tv_min_y / tv_max_y  → recalcTvBounds()
+ *   3. Regenera el LUT completo         → generateLUT()
+ *   4. Persiste en /calibration.json    → saveCalibrationToFS()
+ *   5. Responde con el JSON actualizado (igual que GET /calibration)
+ *
+ * Body esperado (JSON, max 512 bytes):
+ *   {"corners":[[x,y],[x,y],[x,y],[x,y]],"midpoints":[[x,y],[x,y],[x,y],[x,y]]}
+ *
+ * Sin librería JSON externa: se parsea con sscanf() para ahorrar RAM.
+ * El formato es estricto (mismo que produce saveCalibrationToFS).
+ */
 static esp_err_t calibration_post_handler(httpd_req_t *req) {
   // Leer body completo (max 512 bytes)
   char body[512] = {0};

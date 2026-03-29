@@ -1,3 +1,28 @@
+/**
+ * @file main.cpp
+ * @brief Núcleo principal del sistema Ambilight con ESP32-S3 + OV5640.
+ *
+ * ARQUITECTURA DEL SISTEMA (dual-core FreeRTOS)
+ * ================================================
+ * Core 0 → cameraTask()  : captura frames JPEG de la cámara y los decodifica a RGB888
+ * Core 1 → loop()         : analiza el buffer RGB, calcula colores y actualiza los LEDs
+ *
+ * La comunicación entre cores se hace a través de:
+ *   - rgb_buf    : buffer compartido en PSRAM (memoria extra del ESP32-S3)
+ *   - bufferMutex: semafóro mutex que garantiza acceso exclusivo al buffer
+ *
+ * FLUJO COMPLETO POR FRAME
+ * ================================================
+ * 1. cameraTask captura JPEG → decodifica a rgb_buf (Core 0)
+ * 2. loop toma el mutex → lee rgb_buf → detecta barras negras
+ * 3. Para cada LED consulta el LUT → muestrea un bloque de píxeles
+ * 4. Aplica correcciones de color → blend suavizado → FastLED.show()
+ *
+ * PERSISTENCIA
+ * ================================================
+ * La calibración (8 puntos) se guarda en LittleFS como JSON.
+ * Sobrevive reinicios. Se actualiza desde la UI web.
+ */
 #include <Arduino.h>
 #include <ArduinoOTA.h>
 #include <WiFi.h>
@@ -46,25 +71,65 @@ int tv_min_y = 0;
 int tv_max_y = IMAGE_HEIGHT - 1;
 
 // LUT: para cada LED guarda la coordenada (x,y) en la imagen donde muestrear
+/**
+ * @brief LUT (Look-Up Table) de muestreo.
+ * Para cada LED guarda el punto (x,y) en la imagen de la cámara que debe leer.
+ * Se calcula una sola vez con generateLUT() y se reutiliza cada frame.
+ * Usar una LUT es mucho más eficiente que recalcular la posición Bezier en cada frame.
+ */
 struct MapEntry { uint16_t x; uint16_t y; };
 MapEntry lut[LED_COUNT];
 
-// Buffers globales
+/**
+ * @brief Buffer RGB en PSRAM.
+ * Contiene el frame actual descomprimido: IMAGE_WIDTH * IMAGE_HEIGHT * 3 bytes.
+ * Se asigna en PSRAM (ps_malloc) para no agotar la RAM interna del chip.
+ * Se comparte entre los dos cores usando bufferMutex.
+ */
 static uint8_t* rgb_buf = nullptr;
+
+/** Array de colores de los LEDs. FastLED lee este array en .show(). */
 CRGB leds[LED_COUNT];
 
-// Variables de barras negras detectadas (insets normalizados 0.0–1.0)
+/**
+ * @brief Insets normalizados de barras negras detectadas (0.0 a 1.0).
+ * 0.0 = sin barra, 1.0 = barra ocupa todo el TV.
+ * Se calculan por EMA (media móvil exponencial) para suavizar parpadeos.
+ * Por ejemplo: topInset=0.10 significa que el 10% superior son barras negras.
+ */
 float detectedTopInset    = 0.0f;
 float detectedBottomInset = 0.0f;
 
-// Herramientas FreeRTOS para el sistema de dos núcleos
+/**
+ * @brief Handle de la tarea FreeRTOS de la cámara (Core 0).
+ * Se usa para suspender/reanudar la captura durante OTA.
+ */
 TaskHandle_t     cameraTaskHandle = NULL;
+
+/**
+ * @brief Mutex que protege el acceso a rgb_buf.
+ * El Core 0 escribe, el Core 1 lee. Sin mutex habría race conditions
+ * (datos corruptos si ambos acceden al mismo tiempo).
+ */
 SemaphoreHandle_t bufferMutex     = NULL;
 
-// Control OTA
+/**
+ * @brief Flag de control OTA.
+ * Cuando ArduinoOTA inicia una actualización suspende la tarea de cámara
+ * para liberar recursos (RAM, CPU) al proceso de escritura en flash.
+ */
 bool ota_is_running = false;
 
-// Timer para debug de insets (no imprimir cada frame)
+/**
+ * @brief Flag de stream MJPEG activo.
+ * El servidor web setea este flag a true cuando hay un cliente viendo el stream.
+ * El loop lo verifica y pausa el procesamiento Ambilight para evitar que
+ * la cámara y el stream compitan por los mismos frame buffers.
+ * 'volatile' garantiza que el compilador no optimice ni cachee esta lectura.
+ */
+volatile bool g_streaming = false;
+
+/** @brief Timestamp del último print de debug de barras negras (throttling). */
 unsigned long lastInsetDebugMs = 0;
 
 // ================================================================
@@ -226,9 +291,19 @@ CRGB sampleBlockAverage(int cx, int cy) {
 }
 
 
-// ================================================================
-//  TAREA DEDICADA AL NÚCLEO 0: CAPTURA Y DESCOMPRESIÓN JPEG
-// ================================================================
+/**
+ * @brief Tarea FreeRTOS asignada al Core 0: captura y descomprime frames.
+ *
+ * FreeRTOS es el sistema operativo de tiempo real del ESP32. Permite correr
+ * tareas en paralelo en los dos núcleos del chip.
+ *
+ * Esta tarea corre en un bucle infinito en el Core 0 (separado del loop() principal):
+ *   1. esp_camera_fb_get() bloquea hasta que haya un frame listo.
+ *   2. fmt2rgb888() descomprime el JPEG a RGB888 en rgb_buf.
+ *   3. Devuelve el frame buffer (fb_return) para que la cámara pueda reutilizarlo.
+ *
+ * @param pvParameters Arg estándar de FreeRTOS (no usado aquí).
+ */
 void cameraTask(void* pvParameters) {
   while (true) {
     camera_fb_t* fb = esp_camera_fb_get();
@@ -338,6 +413,20 @@ void detectBlackBars() {
 // ================================================================
 //  ANÁLISIS DE IMAGEN → LEDS
 // ================================================================
+/**
+ * @brief Función central del Ambilight. Se ejecuta cada frame en el Core 1.
+ *
+ * Pasos:
+ *   1. Tomar el mutex para leer rgb_buf de forma segura.
+ *   2. Detectar barras negras con EMA.
+ *   3. Para cada LED:
+ *      a. Consultar la LUT para obtener el punto (x,y) calibrado.
+ *      b. Remapear Y al área de contenido real (saltando barras).
+ *      c. Promediar un bloque de píxeles alrededor del punto.
+ *      d. Aplicar correcciones de color y umbral de negro.
+ *      e. Hacer blend con el color anterior (suavizado temporal).
+ *   4. Llamar FastLED.show() para transmitir los datos a los LEDs vía WS2812B.
+ */
 void analizarImagen() {
   if (xSemaphoreTake(bufferMutex, pdMS_TO_TICKS(100)) != pdTRUE) {
     return;  // skip frame si no hay datos disponibles
@@ -541,15 +630,28 @@ void setup() {
 
 
 // ================================================================
-//  LOOP
+//  LOOP PRINCIPAL (Core 1)
 // ================================================================
+/**
+ * @brief Loop de Arduino que corre en el Core 1.
+ *
+ * ArduinoOTA.handle() debe llamarse regularmente para recibir actualizaciones
+ * de firmware por WiFi. Cuando hay un OTA en curso suspende la cámara para
+ * evitar interferencias.
+ *
+ * Cuando el stream MJPEG está activo (g_streaming=true), saltamos analizarImagen()
+ * porque la cámara está entregando sus frames al stream HTTP y no hay frames
+ * disponibles para el Ambilight. Intentar leer en ese momento produciría frames
+ * corruptos o bloqueos.
+ */
 void loop() {
   ArduinoOTA.handle();
 
-  if (!ota_is_running) {
+  if (!ota_is_running && !g_streaming) {
     vTaskResume(cameraTaskHandle);
     analizarImagen();
   } else {
+    // OTA o stream activo: liberar la cámara y esperar
     vTaskSuspend(cameraTaskHandle);
     delay(10);
   }
