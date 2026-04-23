@@ -364,10 +364,10 @@ int findBlackBorder(bool fromTop) {
     for (int x = x_min; x < x_max; x += BLACK_BAR_SCAN_STEP) {
       int idx = (y * IMAGE_WIDTH + x) * 3;
       if (idx < 0 || idx + 2 >= IMAGE_WIDTH * IMAGE_HEIGHT * 3) continue;
-      // Luminancia ponderada BT.709 (el buffer es RGB por eso R=idx, G=idx+1, B=idx+2)
-      long lum = (long)(rgb_buf[idx]   * 0.2126f
-                      + rgb_buf[idx+1] * 0.7152f
-                      + rgb_buf[idx+2] * 0.0722f);
+      // Usar el valor máximo de RGB en lugar de luminancia BT.709.
+      // La luminancia penaliza mucho al rojo y al azul (ej. Rojo puro tiene luminancia baja y se detectaría como negro).
+      long lum = (long)max(rgb_buf[idx], max(rgb_buf[idx+1], rgb_buf[idx+2]));
+      
       if (lum_count < BLACK_BAR_LUM_BUF_SIZE)
         lum_buf[lum_count++] = lum;
     }
@@ -396,6 +396,11 @@ void detectBlackBars() {
 
   float new_top    = (float)pixels_top    / height_px;
   float new_bottom = (float)pixels_bottom / height_px;
+
+  // Límite de seguridad: nunca colapsar más del 35% por lado para evitar falsos positivos
+  // que apaguen toda la tira de LEDs.
+  if (new_top > 0.35f) new_top = 0.35f;
+  if (new_bottom > 0.35f) new_bottom = 0.35f;
 
   detectedTopInset    = new_top    * BLACK_BAR_SMOOTHING_FACTOR + detectedTopInset    * (1.0f - BLACK_BAR_SMOOTHING_FACTOR);
   detectedBottomInset = new_bottom * BLACK_BAR_SMOOTHING_FACTOR + detectedBottomInset * (1.0f - BLACK_BAR_SMOOTHING_FACTOR);
@@ -468,16 +473,18 @@ void analizarImagen() {
     CRGB color = sampleBlockAverage(final_x, final_y);
 
     // ── 3. Post-proceso de color ───────────────────────────────────
-    float lum = 0.2126f * color.r + 0.7152f * color.g + 0.0722f * color.b;
+    // Usar el canal más brillante para medir la "luz" real del píxel en lugar de BT.709 
+    // (el BT.709 apagaba el color azul puro porque pesa 0.07)
+    float max_color = (float)max(color.r, max(color.g, color.b));
 
     // Supresión de negro: fade suave hacia negro puro debajo del umbral
-    float factor = constrain((lum - 5.0f) / (BLACK_THRESHOLD - 5.0f), 0.0f, 1.0f);
+    float factor = constrain((max_color - 5.0f) / (BLACK_THRESHOLD - 5.0f), 0.0f, 1.0f);
     color.r = (uint8_t)(color.r * factor);
     color.g = (uint8_t)(color.g * factor);
     color.b = (uint8_t)(color.b * factor);
 
-    // Forzar blanco puro en luminancias muy altas
-    if (lum > 250.0f) { color = CRGB::White; }
+    // Forzar blanco puro en intensidades muy altas (opcional)
+    if (max_color > 250.0f) { color = CRGB::White; }
 
     // Corrección de tinte (corrige el amarillento del sensor)
     color.g = (uint8_t)min(255, (int)(color.g * COLOR_CORRECTION_G));

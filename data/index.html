@@ -209,19 +209,23 @@
 
   <!-- ══ Canvas de calibración ══ -->
   <div class="canvas-panel">
-    <h2>Calibración LUT — Arrastrá los puntos sobre la imagen</h2>
+    <h2>Calibración LUT
+      <span id="modeLabel" style="margin-left:12px;font-size:11px;font-weight:500;padding:3px 10px;border-radius:20px;background:#4caf5033;color:#4caf50;">● Ambilight activo</span>
+    </h2>
     <div class="canvas-wrap">
       <canvas id="canvas" width="800" height="600"></canvas>
     </div>
     <div class="canvas-footer">
       <div class="legend">
-        <span><span class="dot-c"></span> Esquinas (corners)</span>
+        <span><span class="dot-c"></span> Esquinas</span>
         <span><span class="dot-m"></span> Puntos medios</span>
-        <span><span class="dot-b"></span> Curva Bézier</span>
+        <span><span class="dot-b"></span> Bézier</span>
       </div>
       <div class="btn-row">
+        <button class="btn-secondary" onclick="captureSnapshot()" id="btnSnap" title="Toma una foto para calibrar sin pausar los LEDs">📷 Snapshot</button>
+        <button class="btn-secondary" onclick="toggleStream()" id="btnStream" title="Activa el stream en vivo (pausa Ambilight)">▶ Stream</button>
         <button class="btn-secondary" onclick="resetPoints()" id="btnReset">↺ Recargar</button>
-        <button class="btn-primary" onclick="saveCalibration()" id="btnSave">💾 Guardar</button>
+        <button class="btn-primary" onclick="saveCalibration()" id="btnSave" disabled>💾 Guardar</button>
       </div>
     </div>
   </div>
@@ -333,10 +337,10 @@
 
     <!-- Stream de preview -->
     <div class="card">
-      <div class="card-header">Preview stream (sin overlay)</div>
-      <div class="card-body" style="padding:0">
-        <img id="streamPreview" style="width:100%;display:block;border-radius:0 0 12px 12px;"
-             alt="stream" onerror="this.style.display='none'">
+      <div class="card-header">Preview calibración</div>
+      <div class="card-body" style="padding:8px;font-size:12px;color:var(--text-dim);">
+        Usá <strong>📷 Snapshot</strong> para tomar una foto estática y calibrar sin pausar los LEDs.<br>
+        Usá <strong>▶ Stream</strong> para ver video en vivo (pausa los LEDs mientras esté activo).
       </div>
     </div>
 
@@ -354,7 +358,6 @@ const API  = `http://${HOST}`;
 const STREAM_URL = `http://${HOST}:81/stream`;
 
 document.getElementById('ipLabel').textContent = HOST;
-document.getElementById('streamPreview').src = STREAM_URL;
 
 // ══════════════════════════════════════════════════════════════
 //  CANVAS & PUNTOS DE CALIBRACIÓN
@@ -430,30 +433,28 @@ function drawPoint(imgPt, radius, fill, label) {
 }
 
 function draw() {
-  // Fondo: MJPEG stream como imagen en el canvas
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-  if (streamImg && streamImg.naturalWidth) {
-    ctx.drawImage(streamImg, 0, 0, canvas.width, canvas.height);
+  // Fondo: snapshot estático o stream activo
+  if (bgImage && bgImage.naturalWidth) {
+    ctx.drawImage(bgImage, 0, 0, canvas.width, canvas.height);
   } else {
     ctx.fillStyle = '#111';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#333';
-    ctx.font = '16px system-ui';
+    ctx.fillStyle = '#555';
+    ctx.font = '14px system-ui';
     ctx.textAlign = 'center';
-    ctx.fillText('Conectando al stream…', canvas.width/2, canvas.height/2);
+    ctx.fillText('Presá 📷 Snapshot para ver la imagen de la cámara', canvas.width/2, canvas.height/2);
     ctx.textAlign = 'left';
   }
 
   const BEZIER_COLOR = '#4caf50cc';
   const CTRL_COLOR   = '#4caf5044';
-  // Dibujar las 4 curvas Bézier (orden igual al firmware: Top, Right, Bottom, Left)
   drawBezierCurve(corners[0], midpoints[0], corners[1], BEZIER_COLOR, 2);  // TOP
   drawBezierCurve(corners[1], midpoints[1], corners[2], BEZIER_COLOR, 2);  // RIGHT
   drawBezierCurve(corners[3], midpoints[2], corners[2], BEZIER_COLOR, 2);  // BOTTOM
   drawBezierCurve(corners[3], midpoints[3], corners[0], BEZIER_COLOR, 2);  // LEFT
 
-  // Líneas de control (punteadas)
   ctx.setLineDash([3,4]);
   ctx.lineWidth = 1;
   ctx.strokeStyle = CTRL_COLOR;
@@ -467,18 +468,88 @@ function draw() {
   });
   ctx.setLineDash([]);
 
-  // Labels cortos
   const cLabels = ['TL','TR','BR','BL'];
   const mLabels = ['T','R','B','L'];
   corners.forEach((p,i)   => drawPoint(p, R_CORNER, '#4fc3f7', cLabels[i]));
   midpoints.forEach((p,i) => drawPoint(p, R_MID,    '#ffb74d', mLabels[i]));
 }
 
-// ── Stream como imagen en el canvas ────────────────────────────
-const streamImg = new Image();
-streamImg.src = STREAM_URL;
-streamImg.onload = () => { /* keep looping */ };
-// Sincronizar con el MJPEG: usar un intervalo de 100ms para redibujar
+
+// ── Imagen de fondo del canvas (snapshot o frame del stream) ──────────────
+let bgImage = null;   // null | HTMLImageElement
+let streamActive = false;
+let streamFrameTimer = null;
+
+// Actualiza el indicador de modo en la UI
+function setMode(streaming) {
+  const lbl = document.getElementById('modeLabel');
+  const btn = document.getElementById('btnStream');
+  if (streaming) {
+    lbl.style.background = '#ff704333';  lbl.style.color = '#ff7043';
+    lbl.textContent = '● Stream activo (LEDs pausados)';
+    btn.textContent = '⏹ Detener stream';
+    btn.classList.add('btn-danger');
+    btn.classList.remove('btn-secondary');
+  } else {
+    lbl.style.background = '#4caf5033';  lbl.style.color = '#4caf50';
+    lbl.textContent = '● Ambilight activo';
+    btn.textContent = '▶ Stream';
+    btn.classList.remove('btn-danger');
+    btn.classList.add('btn-secondary');
+  }
+}
+
+// Captura un snapshot único sin interrumpir los LEDs
+async function captureSnapshot() {
+  const btn = document.getElementById('btnSnap');
+  btn.disabled = true;
+  btn.textContent = '⏳...';
+  try {
+    // Agregar timestamp para evitar caché
+    const url = `${API}/capture?t=${Date.now()}`;
+    const img = new Image();
+    img.onload = () => { 
+      bgImage = img; 
+      draw(); 
+      document.getElementById('btnSave').disabled = false;
+    };
+    img.onerror = () => showToast('Error al capturar imagen', 'err');
+    img.src = url;
+  } finally {
+    setTimeout(() => { btn.disabled = false; btn.textContent = '📷 Snapshot'; }, 1000);
+  }
+}
+
+// Toggle del stream en vivo
+function toggleStream() {
+  if (!streamActive) {
+    // Activar stream
+    streamActive = true;
+    setMode(true);
+    const loadNextFrame = () => {
+      if (!streamActive) return;
+      const img = new Image();
+      img.onload = () => {
+        bgImage = img;
+        draw();
+        document.getElementById('btnSave').disabled = false;
+        if (streamActive) streamFrameTimer = setTimeout(loadNextFrame, 100);
+      };
+      img.onerror = () => {
+        if (streamActive) streamFrameTimer = setTimeout(loadNextFrame, 500);
+      };
+      img.src = `${API}/capture?t=${Date.now()}`;
+    };
+    loadNextFrame();
+  } else {
+    // Detener stream
+    streamActive = false;
+    clearTimeout(streamFrameTimer);
+    setMode(false);
+  }
+}
+
+// Redibujar el canvas cada 100ms (solo mueve los puntos, no trae frames nuevos)
 setInterval(draw, 100);
 
 // ── Drag & Drop ─────────────────────────────────────────────────

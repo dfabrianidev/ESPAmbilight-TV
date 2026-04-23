@@ -62,7 +62,7 @@
  *   28  ≈ transición suave de ~10 frames
  * Se usa con la función blend() de FastLED.
  */
-#define SMOOTHING_FACTOR    28
+#define SMOOTHING_FACTOR    20
 
 /**
  * Corrección de tinte para el sensor OV5640.
@@ -88,7 +88,7 @@
  * Se promedia un cuadrado de (2*R+1)² píxeles centrado en el punto del LUT.
  * R=0 → 1px exacto. R=1 → promedio de 9px (más estable, menos ruido).
  */
-#define SAMPLE_RADIUS       1
+#define SAMPLE_RADIUS       2
 
 
 // ================================================================

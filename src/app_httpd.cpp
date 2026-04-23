@@ -20,6 +20,7 @@
 #include "sdkconfig.h"
 #include "camera_index.h"  // fallback (no se usa en la ruta principal)
 #include "config.h"
+#include "index_html_gz.h"  // auto-generado por scripts/embed_html.py (UI embebida como gzip)
 
 #include <FS.h>
 #include <LittleFS.h>
@@ -662,35 +663,24 @@ static esp_err_t win_handler(httpd_req_t *req) {
 }
 
 /**
- * @brief Sirve la UI custom (index.html) desde LittleFS.
+ * @brief Sirve la UI (index.html) embebida en el firmware como gzip.
  *
- * LittleFS es el sistema de archivos del ESP32 que vive en una partición
- * separada de la flash. El archivo se sube con 'pio run --target uploadfs'.
+ * El array 'index_html_gz' es generado automáticamente por scripts/embed_html.py
+ * antes de cada compilación. El script lee data/index.html, lo comprime con gzip
+ * y lo escribe como un array de bytes en src/index_html_gz.h.
  *
- * Ventaja: la UI se puede actualizar sin recompilar el firmware.
- * Desventaja: no es actualizable por OTA (ver FASE2_EMBED_HTML.md para la
- * alternativa de producción que sí es OTA-compatible).
+ * El browser recibe los bytes comprimidos y los descomprime automáticamente
+ * gracias al header 'Content-Encoding: gzip'. No hace falta ningún código
+ * especial en el cliente.
  *
- * Se lee en chunks de 512 bytes para no agotar la RAM del stack.
+ * Ventaja vs LittleFS: este HTML se actualiza junto con el firmware por OTA.
+ * No se necesita 'uploadfs' ni acceso físico al ESP32.
  */
 static esp_err_t index_handler(httpd_req_t *req) {
-  File f = LittleFS.open("/index.html", "r");
-  if (!f) {
-    log_e("index.html no encontrado en LittleFS");
-    return httpd_resp_send_500(req);
-  }
   httpd_resp_set_type(req, "text/html");
-  char buf[512];
-  size_t n;
-  while ((n = f.read((uint8_t *)buf, sizeof(buf))) > 0) {
-    if (httpd_resp_send_chunk(req, buf, n) != ESP_OK) {
-      f.close();
-      return ESP_FAIL;
-    }
-  }
-  f.close();
-  httpd_resp_send_chunk(req, NULL, 0);
-  return ESP_OK;
+  httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+  return httpd_resp_send(req, (const char*)index_html_gz, index_html_gz_len);
 }
 
 /**
