@@ -20,6 +20,10 @@
 #include "sdkconfig.h"
 #include "camera_index.h"
 
+extern float detectedTopInset;
+extern float detectedBottomInset;
+static int led_duty = 0;
+static bool isStreaming = false;
 
 #if defined(ARDUINO_ARCH_ESP32) && defined(CONFIG_ARDUHAL_ESP_LOG)
 #include "esp32-hal-log.h"

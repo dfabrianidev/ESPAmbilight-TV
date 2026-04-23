@@ -259,7 +259,7 @@ int findBlackBorder(bool fromTop) {
             }
 
             if (luminosities_in_row.empty()) continue;
-            std::sort(luminosities_in_row.begin(), luminosities_in_row.end());
+            std::nth_element(luminosities_in_row.begin(), luminosities_in_row.begin() + luminosities_in_row.size() / 2, luminosities_in_row.end());
             long median_brightness = luminosities_in_row[luminosities_in_row.size() / 2];
 
             // Serial.printf("DBG Top Y=%d, Median=%ld\n", y, median_brightness); // Debug median
@@ -293,7 +293,7 @@ int findBlackBorder(bool fromTop) {
             }
             
             if (luminosities_in_row.empty()) continue;
-            std::sort(luminosities_in_row.begin(), luminosities_in_row.end());
+            std::nth_element(luminosities_in_row.begin(), luminosities_in_row.begin() + luminosities_in_row.size() / 2, luminosities_in_row.end());
             long median_brightness = luminosities_in_row[luminosities_in_row.size() / 2];
 
             // Serial.printf("DBG Bottom Y=%d, Median=%ld\n", y, median_brightness); // Debug median
@@ -374,17 +374,15 @@ void analizarImagen() {
             CRGB new_color = sampleBlockAverage(final_x, final_y);
 
             // 3. Ajustar brillo basado en luminancia percibida (tu lógica existente)
-            float luminancia = 0.2126f * new_color.r +
-                               0.7152f * new_color.g +
-                               0.0722f * new_color.b;
+            long luminancia = (new_color.r * 54 + new_color.g * 183 + new_color.b * 19) >> 8;
 
-            float factor = constrain((luminancia - 5) / (BLACK_THRESHOLD - 5), 0.0f, 1.0f);
+            float factor = constrain((luminancia - 5.0f) / (BLACK_THRESHOLD - 5.0f), 0.0f, 1.0f);
             new_color.r = (uint8_t)(new_color.r * factor);
             new_color.g = (uint8_t)(new_color.g * factor);
             new_color.b = (uint8_t)(new_color.b * factor);
 
             // ---- Forzar blanco puro si luminancia alta ----
-            if (luminancia > 250.0f) { new_color = CRGB::White; }
+            if (luminancia > 250) { new_color = CRGB::White; }
 
             // ---- Ajuste por zona para corregir amarillento ----
             new_color.g = min(255, (int)(new_color.g * 1.1f));
